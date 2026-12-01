@@ -1346,25 +1346,62 @@ Apenas o objeto JSON valido, sem formatacao Markdown adicional nem blocos de cod
   });
 
   // ── File Uploads (MinIO) ─────────────────────────────────────────
+  // -- File Uploads (MinIO/S3 private) ---------------------------------------
   app.post("/api/upload/presigned-url", requireAuth, globalLimiter, async (req, res) => {
     try {
-      const { fileName, mimeType } = req.body;
+      const userId = (req as any).userId;
+      const profile = await getProfile(userId);
+      if (!profile?.tenant_id) return res.status(403).json({ error: "Tenant não encontrado." });
+
+      const { fileName, mimeType, size } = req.body || {};
       if (!fileName || !mimeType) {
         return res.status(400).json({ error: "fileName and mimeType are required" });
       }
+      const allowed = new Set([
+        "application/pdf", "image/png", "image/jpeg", "image/webp", "image/gif",
+        "audio/mpeg", "audio/wav", "audio/ogg", "video/mp4",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/plain",
+      ]);
+      if (!allowed.has(String(mimeType))) {
+        return res.status(400).json({ error: "Tipo de arquivo não permitido." });
+      }
+      const maxBytes = 15 * 1024 * 1024;
+      if (size !== undefined && (!Number.isFinite(Number(size)) || Number(size) <= 0 || Number(size) > maxBytes)) {
+        return res.status(400).json({ error: "Arquivo excede o limite de 15MB." });
+      }
 
-      // Dynamic import to avoid breaking test environments that don't have MinIO
-      const { getUploadPresignedUrl } = await import("./minio");
-      
-      const safeName = fileName.replace(/[^a-zA-Z0-9.-]/g, "_");
-      const uniqueFileName = `${Date.now()}-${safeName}`;
-      
-      const { uploadUrl, publicUrl } = await getUploadPresignedUrl(uniqueFileName, mimeType);
+      const { getUploadPresignedUrl, getDownloadPresignedUrl } = await import("./minio");
+      const safeName = String(fileName).split(/[/\\]/).pop()?.replace(/[^a-zA-Z0-9._-]/g, "_") || "arquivo";
+      const key = `tenants/${profile.tenant_id}/${userId}/${Date.now()}-${crypto.randomUUID()}-${safeName}`;
+      const { uploadUrl, objectKey } = await getUploadPresignedUrl(key, String(mimeType));
+      const publicUrl = await getDownloadPresignedUrl(objectKey).catch(() => null);
 
-      res.json({ uploadUrl, publicUrl });
+      logEvent("INFO", "Upload presigned URL generated", { userId, tenantId: profile.tenant_id, objectKey, mimeType });
+      res.json({ uploadUrl, objectKey, publicUrl });
     } catch (error: any) {
-      console.error("[Upload] Error generating presigned URL:", error);
+      logEvent("ERROR", "Upload presigned URL failed", { error: error.message });
       res.status(500).json({ error: "Falha ao gerar URL de upload." });
+    }
+  });
+
+  app.get("/api/upload/signed-download", requireAuth, globalLimiter, async (req, res) => {
+    try {
+      const userId = (req as any).userId;
+      const profile = await getProfile(userId);
+      if (!profile?.tenant_id) return res.status(403).json({ error: "Tenant não encontrado." });
+      const objectKey = String(req.query.key || "");
+      if (!objectKey || !objectKey.startsWith(`tenants/${profile.tenant_id}/`)) {
+        return res.status(403).json({ error: "Acesso negado ao arquivo." });
+      }
+      const { getDownloadPresignedUrl } = await import("./minio");
+      const url = await getDownloadPresignedUrl(objectKey);
+      logEvent("INFO", "Upload signed download generated", { userId, tenantId: profile.tenant_id, objectKey });
+      res.json({ url });
+    } catch (error: any) {
+      logEvent("ERROR", "Upload signed download failed", { error: error.message });
+      res.status(500).json({ error: "Falha ao gerar URL de download." });
     }
   });
 
