@@ -356,9 +356,11 @@ export default function EmailTemplatesManager({
                 </div>
                 <div>
                   <label className="text-xs font-medium text-gray-500">Conteúdo</label>
-                  <div 
-                    className="mt-2 border border-gray-200 rounded-lg p-4 bg-gray-50 overflow-y-auto max-h-[500px]"
-                    dangerouslySetInnerHTML={{ __html: previewResult.html }}
+                  <iframe
+                    title="Pré-visualização do e-mail"
+                    sandbox=""
+                    srcDoc={previewResult.html}
+                    className="mt-2 w-full h-[500px] border border-gray-200 rounded-lg bg-white"
                   />
                 </div>
                 {previewResult.text && (
